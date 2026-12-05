@@ -304,7 +304,7 @@ public class ProxmoxIsosTest {
         assertEquals(1, logins);
         assertEquals(2, link.commandsWith("ssh -o BatchMode=yes").size());
         String onPve2 = link.commandsWith("root@10.0.0.2").get(0);
-        assertTrue(onPve2, onPve2.contains("ConnectTimeout=10") && onPve2.contains("/etc/pve/nodes/pve2/qemu-server/") && onPve2.contains("umount"));
+        assertTrue(onPve2, onPve2.contains("ConnectTimeout=10") && onPve2.contains("-o HostKeyAlias=pve2 root@10.0.0.2") && onPve2.contains("/etc/pve/nodes/pve2/qemu-server/") && onPve2.contains("umount"));
         assertTrue(ran("root@10.0.0.4") && ran("/etc/pve/nodes/pve4/qemu-server/"));
         assertFalse(ran("root@10.0.0.3"));
         assertFalse(ran("root@10.0.0.1"));

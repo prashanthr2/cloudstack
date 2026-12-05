@@ -307,7 +307,8 @@ class ProxmoxIsos {
     /**
      * As {@link #releaseFiles(Collection)} on every other online node of the cluster, for a VM that was deleted: its ISO and config drive were bound on each
      * node it ran on, and this agent can log in to its own node only. The login of this node runs the same removal on the other nodes over the cluster's own
-     * node-to-node SSH (as root, with the keys and host keys Proxmox keeps for its migrations), so no other login is needed. A node that cannot be reached
+     * node-to-node SSH (as root, with the keys and host keys Proxmox keeps for its migrations; the host key of a node is filed under its name, so the
+     * command names it with {@code HostKeyAlias} as Proxmox's own commands do), so no other login is needed. A node that cannot be reached
      * keeps the bind until its own next sweep. Best effort, never fails the command.
      */
     void releaseFilesOnOtherNodes(Collection<String> names) {
@@ -327,7 +328,7 @@ class ProxmoxIsos {
                         if (!name.matches("cs-[A-Za-z0-9-]+\\.(iso|img)")) {
                             continue;
                         }
-                        ExecResult result = ssh.sudo("ssh -o BatchMode=yes -o ConnectTimeout=10 root@" + other.getIp() + " "
+                        ExecResult result = ssh.sudo("ssh -o BatchMode=yes -o ConnectTimeout=10 -o HostKeyAlias=" + other.getName() + " root@" + other.getIp() + " "
                                 + ProxmoxSsh.quote(releaseScript(name, directory, other.getName())), null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
                         if (!result.isSuccess()) {
                             LOGGER.warn("Could not remove the bind {} on node {}: {}", name, other.getName(), result.describeFailure());
