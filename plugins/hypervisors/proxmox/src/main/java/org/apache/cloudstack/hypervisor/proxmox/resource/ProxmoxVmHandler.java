@@ -610,11 +610,13 @@ class ProxmoxVmHandler {
         if (vm.getDisks() == null) {
             return drives;
         }
+        List<String> received = new ArrayList<>();
         for (DiskTO disk : vm.getDisks()) {
             if (disk.getType() != Volume.Type.ISO) {
                 continue;
             }
             TemplateObjectTO iso = disk.getData() instanceof TemplateObjectTO ? (TemplateObjectTO) disk.getData() : null;
+            received.add(disk.getDiskSeq() + "=" + (iso == null || StringUtils.isBlank(iso.getPath()) ? "empty" : iso.getPath()));
             String drive = ProxmoxVmConfig.cdromDrive(disk.getDiskSeq());
             if (iso == null || StringUtils.isBlank(iso.getPath())) {
                 drives.putIfAbsent(drive, ProxmoxVmConfig.EMPTY_CDROM);
@@ -622,6 +624,7 @@ class ProxmoxVmHandler {
                 drives.put(drive, ProxmoxVmConfig.cdromValue(isoVolume(iso)));
             }
         }
+        LOGGER.info("Start of {}: the ISO disks of the command are {}, the CD-ROM drives {}", vm.getName(), received, drives);
         return drives;
     }
 
