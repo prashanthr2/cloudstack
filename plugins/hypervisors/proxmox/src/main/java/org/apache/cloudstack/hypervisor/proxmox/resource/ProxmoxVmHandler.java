@@ -568,6 +568,7 @@ class ProxmoxVmHandler {
             client.updateVmConfig(node, vmid, options);
             waitFor(client, client.startVm(node, vmid));
             waitForVm(client, vmid, node, "start on node " + node, taskTimeoutSeconds.getAsInt(), l -> l != null && node.equals(l.getNode()) && l.isRunning());
+            checkCdromDrives(client, vm.getName(), vmid, cdroms);
             releaseIsos(ProxmoxIsos.boundNames(current));
             applyHaFlag(client, vm, vmid);
             if (ProxmoxVmConfig.isSystemVm(vm) && systemVms != null) {
@@ -581,6 +582,21 @@ class ProxmoxVmHandler {
         } catch (ProxmoxApiException e) {
             LOGGER.error("Proxmox node {} could not start {}: {}", node, vm.getName(), e.getMessage());
             return new StartAnswer(cmd, e.getMessage());
+        }
+    }
+
+    /** Logs the CD-ROM drives that hold an ISO after a start, and warns when the VM has another value than the one the start asked for. */
+    private void checkCdromDrives(ProxmoxApiClient client, String vmName, long vmid, Map<String, String> wanted) {
+        Map<String, String> actual = client.getVmConfig(node, vmid);
+        for (Map.Entry<String, String> drive : wanted.entrySet()) {
+            String has = actual == null ? null : actual.get(drive.getKey());
+            if (!ProxmoxVmConfig.EMPTY_CDROM.equals(drive.getValue()) || (has != null && !ProxmoxVmConfig.EMPTY_CDROM.equals(has))) {
+                if (drive.getValue().equals(has)) {
+                    LOGGER.info("{} has the CD-ROM drive {} as {}", vmName, drive.getKey(), has);
+                } else {
+                    LOGGER.warn("{} was started with the CD-ROM drive {} as {}, but the VM has {}", vmName, drive.getKey(), drive.getValue(), has);
+                }
+            }
         }
     }
 
