@@ -157,6 +157,7 @@ class ProxmoxVmHandler {
         this.pauser = pauser;
         this.taskTimeoutSeconds = taskTimeoutSeconds;
         this.migrationTimeoutSeconds = migrationTimeoutSeconds;
+        LOGGER.info("The Proxmox plugin code for node {} is loaded from {}", node, codeLocation());
         this.manageHa = manageHa;
     }
 
@@ -582,6 +583,15 @@ class ProxmoxVmHandler {
         } catch (ProxmoxApiException e) {
             LOGGER.error("Proxmox node {} could not start {}: {}", node, vm.getName(), e.getMessage());
             return new StartAnswer(cmd, e.getMessage());
+        }
+    }
+
+    /** The file or directory this class was loaded from, for the log: it shows which build a running management server really uses. */
+    private static String codeLocation() {
+        try {
+            return String.valueOf(ProxmoxVmHandler.class.getProtectionDomain().getCodeSource().getLocation());
+        } catch (SecurityException | NullPointerException e) {
+            return "an unknown location";
         }
     }
 
