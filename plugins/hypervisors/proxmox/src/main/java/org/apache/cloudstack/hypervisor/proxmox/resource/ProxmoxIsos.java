@@ -69,6 +69,7 @@ class ProxmoxIsos {
     private static final Pattern ISO_PATH = Pattern.compile("^(/[A-Za-z0-9._-]+)+$");
     private static final Pattern UUID_NAME = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
     private static final Pattern NODE_NAME = Pattern.compile("^[A-Za-z0-9.-]{1,64}$");
+    private static final Pattern ADDRESS = Pattern.compile("^[A-Za-z0-9.:-]{1,64}$");
     /** A bind made less than this long ago is not swept: the command that made it may not have written the drive yet. */
     private static final long SWEEP_GRACE_MS = 10 * 60 * 1000L;
 
@@ -239,10 +240,14 @@ class ProxmoxIsos {
 
     /** The configurations of the VMs of this node: a bind is only used by a VM of the node it is on. */
     private String configs() {
-        if (!NODE_NAME.matcher(node).matches()) {
-            throw new ProxmoxApiException("The Proxmox node name " + node + " is not one this plugin can look up VM configurations for");
+        return configs(node);
+    }
+
+    private String configs(String nodeName) {
+        if (!NODE_NAME.matcher(nodeName).matches()) {
+            throw new ProxmoxApiException("The Proxmox node name " + nodeName + " is not one this plugin can look up VM configurations for");
         }
-        return ProxmoxSsh.quote("/etc/pve/nodes/" + node + "/qemu-server/") + "*.conf";
+        return ProxmoxSsh.quote("/etc/pve/nodes/" + nodeName + "/qemu-server/") + "*.conf";
     }
 
     /**
@@ -267,18 +272,12 @@ class ProxmoxIsos {
         }
         try {
             String directory = directory();
-            String configs = configs();
             try (ProxmoxSsh ssh = logins.get()) {
                 for (String name : names) {
                     if (!name.matches("cs-[A-Za-z0-9-]+\\.(iso|img)")) {
                         continue;
                     }
-                    String volume = ProxmoxStorageNames.isoSharedStorageId(directory) + ":iso/" + name;
-                    String target = directory + ISO_DIR + name;
-                    ExecResult result = ssh.sudo("if grep -lF -- " + ProxmoxSsh.quote(volume) + " " + configs + " >/dev/null 2>&1; then exit 0; fi; "
-                            + "if mountpoint -q " + ProxmoxSsh.quote(target) + "; then timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount " + ProxmoxSsh.quote(target)
-                            + " || timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount -l " + ProxmoxSsh.quote(target) + "; fi; rm -f " + ProxmoxSsh.quote(target), null,
-                            ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
+                    ExecResult result = ssh.sudo(releaseScript(name, directory, node), null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
                     if (!result.isSuccess()) {
                         LOGGER.warn("Could not remove the bind {} on node {}: {}", name, node, result.describeFailure());
                     }
@@ -287,6 +286,51 @@ class ProxmoxIsos {
         } catch (ProxmoxApiException | ProxmoxSshException e) {
             LOGGER.warn("Could not remove the ISO binds on node {}: {}", node, e.getMessage());
         }
+    }
+
+    /**
+     * As {@link #releaseFiles(Collection)} on every other online node of the cluster, for a VM that was deleted: its ISO and config drive were bound on each
+     * node it ran on, and this agent can log in to its own node only. The login of this node runs the same removal on the other nodes over the cluster's own
+     * node-to-node SSH (as root, with the keys and host keys Proxmox keeps for its migrations), so no other login is needed. A node that cannot be reached
+     * keeps the bind until its own next sweep. Best effort, never fails the command.
+     */
+    void releaseFilesOnOtherNodes(Collection<String> names) {
+        if (names.isEmpty()) {
+            return;
+        }
+        try {
+            String directory = directory();
+            List<ProxmoxApiClient.NodeInfo> nodes = clients.get().getClusterNodes(null);
+            try (ProxmoxSsh ssh = logins.get()) {
+                for (ProxmoxApiClient.NodeInfo other : nodes) {
+                    if (node.equals(other.getName()) || !other.isOnline() || other.getIp() == null || !ADDRESS.matcher(other.getIp()).matches()
+                            || !NODE_NAME.matcher(other.getName()).matches()) {
+                        continue;
+                    }
+                    for (String name : names) {
+                        if (!name.matches("cs-[A-Za-z0-9-]+\\.(iso|img)")) {
+                            continue;
+                        }
+                        ExecResult result = ssh.sudo("ssh -o BatchMode=yes -o ConnectTimeout=10 root@" + other.getIp() + " "
+                                + ProxmoxSsh.quote(releaseScript(name, directory, other.getName())), null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
+                        if (!result.isSuccess()) {
+                            LOGGER.warn("Could not remove the bind {} on node {}: {}", name, other.getName(), result.describeFailure());
+                        }
+                    }
+                }
+            }
+        } catch (ProxmoxApiException | ProxmoxSshException e) {
+            LOGGER.warn("Could not remove the ISO binds on the other nodes: {}", e.getMessage());
+        }
+    }
+
+    /** The command that removes the bind of one file on the node, unless a VM configuration of that node still names it. */
+    private String releaseScript(String name, String directory, String nodeName) {
+        String volume = ProxmoxStorageNames.isoSharedStorageId(directory) + ":iso/" + name;
+        String target = directory + ISO_DIR + name;
+        return "if grep -lF -- " + ProxmoxSsh.quote(volume) + " " + configs(nodeName) + " >/dev/null 2>&1; then exit 0; fi; "
+                + "if mountpoint -q " + ProxmoxSsh.quote(target) + "; then timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount " + ProxmoxSsh.quote(target)
+                + " || timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount -l " + ProxmoxSsh.quote(target) + "; fi; rm -f " + ProxmoxSsh.quote(target);
     }
 
     /**

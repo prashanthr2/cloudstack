@@ -287,6 +287,50 @@ public class ProxmoxIsosTest {
         assertEquals(1, logins);
     }
 
+    private void theClusterIs(ProxmoxApiClient.NodeInfo... nodes) {
+        org.mockito.Mockito.doReturn(java.util.Arrays.asList(nodes)).when(client).getClusterNodes(null);
+    }
+
+    @Test
+    public void afterADeleteTheBindIsRemovedOnEveryOtherOnlineNodeOverTheNodeToNodeSsh() {
+        theClusterIs(new ProxmoxApiClient.NodeInfo(NODE, "10.0.0.1", true), new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", true),
+                new ProxmoxApiClient.NodeInfo("pve3", "10.0.0.3", false), new ProxmoxApiClient.NodeInfo("pve4", "10.0.0.4", true));
+
+        isos.releaseFilesOnOtherNodes(java.util.Collections.singletonList(NAME));
+
+        assertEquals(1, logins);
+        assertEquals(2, link.commandsWith("ssh -o BatchMode=yes").size());
+        String onPve2 = link.commandsWith("root@10.0.0.2").get(0);
+        assertTrue(onPve2, onPve2.contains("ConnectTimeout=10") && onPve2.contains("/etc/pve/nodes/pve2/qemu-server/") && onPve2.contains("umount"));
+        assertTrue(ran("root@10.0.0.4") && ran("/etc/pve/nodes/pve4/qemu-server/"));
+        assertFalse(ran("root@10.0.0.3"));
+        assertFalse(ran("root@10.0.0.1"));
+    }
+
+    @Test
+    public void aNodeThatCannotBeReachedOrHasAnOddAddressDoesNotStopTheRemovalOnTheOthers() {
+        theClusterIs(new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", true), new ProxmoxApiClient.NodeInfo("pve4", "10.0.0.4;reboot", true),
+                new ProxmoxApiClient.NodeInfo("pve5", "10.0.0.5", true));
+        replies.put("root@10.0.0.2", new ExecResult(255, "", "ssh: connect to host 10.0.0.2 port 22: Connection timed out"));
+
+        isos.releaseFilesOnOtherNodes(java.util.Arrays.asList(NAME, "x;reboot.iso"));
+
+        assertTrue(ran("root@10.0.0.2") && ran("root@10.0.0.5"));
+        assertFalse(ran("reboot"));
+        assertEquals(2, link.commandsWith("ssh -o BatchMode=yes").size());
+    }
+
+    @Test
+    public void withoutANodeListOrALoginTheRemovalOnOtherNodesIsOnlyLogged() {
+        when(client.getClusterNodes(null)).thenThrow(new ProxmoxApiException("API down"));
+        isos.releaseFilesOnOtherNodes(java.util.Collections.singletonList(NAME));
+        assertEquals(0, logins);
+
+        theClusterIs(new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", true));
+        isos.releaseFilesOnOtherNodes(java.util.Collections.emptyList());
+        assertEquals(0, logins);
+    }
+
     @Test
     public void aReleaseThatCannotBeDoneIsOnlyLogged() {
         replies.put("grep -lF", new ExecResult(1, "", "umount: busy"));

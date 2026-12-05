@@ -422,6 +422,24 @@ public class ProxmoxVmHandlerIsoTest {
     }
 
     @Test
+    public void aDeletedVmOnAnotherNodeTakesItsIsoBindsAwayOnThisNodeAndOverTheNodeToNodeSshOnTheOthers() {
+        when(client.getClusterNodes(null)).thenReturn(java.util.Arrays.asList(new ProxmoxApiClient.NodeInfo(NODE, "10.0.32.198", true),
+                new ProxmoxApiClient.NodeInfo("pve2", "10.0.32.199", true)));
+        when(client.findVm(9204L)).thenReturn(new ProxmoxApiClient.VmLocation(9204, VM, "pve2", "stopped"));
+        when(client.getVmConfig("pve2", 9204L)).thenReturn(config("ide3", ISO_VOLUME + ",media=cdrom"));
+        when(client.destroyVm("pve2", 9204L)).thenReturn("UPID:destroy");
+        VolumeObjectTO volume = mock(VolumeObjectTO.class);
+        when(volume.getPath()).thenReturn("9204/vm-9204-disk-0.qcow2");
+        when(volume.getVolumeType()).thenReturn(Volume.Type.ROOT);
+
+        assertTrue(handler.delete(new org.apache.cloudstack.storage.command.DeleteCommand(volume)).getResult());
+
+        assertTrue(link.commands.toString(), ran("umount '" + ISO_DIRECTORY + "/template/iso/" + ISO_NAME + "'"));
+        assertTrue(link.commands.toString(), ran("root@10.0.32.199") && ran("/etc/pve/nodes/pve2/qemu-server/"));
+        assertFalse(link.commands.toString(), ran("root@10.0.32.198"));
+    }
+
+    @Test
     public void aVmThatMovedAwayFromThisNodeLeavesNoIsoBindsBehind() {
         when(client.getClusterNodes(null)).thenReturn(Collections.singletonList(new ProxmoxApiClient.NodeInfo("pve2", "10.0.32.199", true)));
         theVmIs("running", config("ide2", ISO_VOLUME + ",media=cdrom"));

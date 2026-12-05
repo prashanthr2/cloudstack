@@ -1452,6 +1452,15 @@ class ProxmoxVmHandler {
         }
     }
 
+    /** As {@link #releaseIsos}, and on the other nodes of the cluster too: for a VM that was deleted, whose ISO binds may be on every node it ran on. */
+    private void releaseIsosOnAllNodes(List<String> names) {
+        releaseIsos(names);
+        ProxmoxIsos made = isos;
+        if (made != null && !names.isEmpty()) {
+            made.releaseFilesOnOtherNodes(names);
+        }
+    }
+
     /** The reason the VM's NICs cannot be attached on this node, or null. */
     private String missingBridge(ProxmoxApiClient client, VirtualMachineTO vm) {
         if (vm.getNics() == null) {
@@ -1550,8 +1559,8 @@ class ProxmoxVmHandler {
     /**
      * Destroys the VM that a root volume belongs to. The volume's type and path decide: the path of a data volume names a holder, which is not a VM, and
      * must never be taken for one. The snapshots of the data disks are in the disks' own files, which outlive the VM, so they are deleted first; the root
-     * disk's go with it. The ISO binds are on the node of the VM, and this agent can only remove those of its own node: the others go with the sweep of
-     * that node's next bind.
+     * disk's go with it. The ISO and the config drive were bound on every node the VM ran on, so their binds are removed on all nodes; a node that cannot
+     * be reached keeps its bind until its own next sweep.
      */
     private Answer deleteVolume(DeleteCommand cmd, VolumeObjectTO volume) {
         Long vmid = ProxmoxVmConfig.vmIdOfVolumePath(volume.getPath());
@@ -1572,10 +1581,10 @@ class ProxmoxVmHandler {
         }
         new ProxmoxVmSnapshots(clients, taskTimeoutSeconds).deleteAll(client, location);
         giveBackDataDisks(client, location, volume);
-        List<String> isoBinds = node.equals(location.getNode()) ? ProxmoxIsos.boundNames(client.getVmConfig(location.getNode(), vmid)) : new ArrayList<>();
+        List<String> isoBinds = ProxmoxIsos.boundNames(client.getVmConfig(location.getNode(), vmid));
         waitFor(client, client.destroyVm(location.getNode(), vmid));
         LOGGER.info("Destroyed Proxmox VM {} with its disk", vmid);
-        releaseIsos(isoBinds);
+        releaseIsosOnAllNodes(isoBinds);
         return new Answer(cmd, true, "Destroyed Proxmox VM " + vmid);
     }
 
