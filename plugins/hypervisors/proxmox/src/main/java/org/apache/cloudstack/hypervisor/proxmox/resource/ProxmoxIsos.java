@@ -215,17 +215,34 @@ class ProxmoxIsos {
         return entry + ":iso/" + parsed.name;
     }
 
-    /** Binds the file onto the target (a read-only bind) unless the target is a mount point already, and checks that it reads. */
+    /**
+     * A shell test, true when the path is a mount point. It reads {@code /proc/mounts} and does not look at the path itself, because the path of a bind
+     * whose file was deleted on the store (core makes the config drive again at every start and deletes it with the instance) answers "Stale file handle"
+     * to {@code mountpoint}, {@code stat} and {@code ls}.
+     */
+    private static String mounted(String quotedTarget) {
+        return "awk -v t=" + quotedTarget + " '$2==t{f=1} END{exit !f}' /proc/mounts";
+    }
+
+    /** The commands that unmount the path, with a lazy unmount when the plain one fails, and remove the placeholder file. */
+    private static String unmount(String quotedTarget) {
+        return "timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount " + quotedTarget + " || timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount -l " + quotedTarget;
+    }
+
+    /**
+     * Binds the file onto the target (a read-only bind) unless the target is a mount point already, and checks that it reads. A bind that exists but cannot
+     * be read is stale (its file was replaced or deleted on the store): it is unmounted and made again.
+     */
     private void bind(ProxmoxSsh ssh, String from, String directory, String target) {
         String quotedTarget = ProxmoxSsh.quote(target);
-        ExecResult bound = ssh.sudo("mkdir -p " + ProxmoxSsh.quote(directory + "/template/iso") + " && (mountpoint -q " + quotedTarget
-                + " || (touch " + quotedTarget + " && mount --bind " + ProxmoxSsh.quote(from) + " " + quotedTarget + " && mount -o remount,bind,ro " + quotedTarget + "))", null,
-                ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
+        ExecResult bound = ssh.sudo("mkdir -p " + ProxmoxSsh.quote(directory + "/template/iso") + " && { if " + mounted(quotedTarget) + " && ! test -s " + quotedTarget
+                + "; then " + unmount(quotedTarget) + "; rm -f " + quotedTarget + "; fi; " + mounted(quotedTarget) + " || { touch " + quotedTarget + " && mount --bind "
+                + ProxmoxSsh.quote(from) + " " + quotedTarget + " && mount -o remount,bind,ro " + quotedTarget + "; }; }", null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
         if (!bound.isSuccess()) {
             unbind(ssh, target);
             throw new ProxmoxSshException("Could not bind the ISO file onto " + target + ": " + bound.describeFailure());
         }
-        ExecResult read = ssh.sudo("mountpoint -q " + quotedTarget + " && test -s " + quotedTarget, null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
+        ExecResult read = ssh.sudo(mounted(quotedTarget) + " && test -s " + quotedTarget, null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
         if (!read.isSuccess()) {
             unbind(ssh, target);
             throw new ProxmoxSshException("The ISO file bound onto " + target + " cannot be read (is it empty?)");
@@ -234,8 +251,7 @@ class ProxmoxIsos {
 
     private static void unbind(ProxmoxSsh ssh, String target) {
         String quoted = ProxmoxSsh.quote(target);
-        ssh.sudo("(mountpoint -q " + quoted + " && (timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount " + quoted + " || timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount -l " + quoted
-                + ")); rm -f " + quoted, null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
+        ssh.sudo("if " + mounted(quoted) + "; then " + unmount(quoted) + "; fi; rm -f " + quoted, null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
     }
 
     /** The configurations of the VMs of this node: a bind is only used by a VM of the node it is on. */
@@ -328,9 +344,9 @@ class ProxmoxIsos {
     private String releaseScript(String name, String directory, String nodeName) {
         String volume = ProxmoxStorageNames.isoSharedStorageId(directory) + ":iso/" + name;
         String target = directory + ISO_DIR + name;
+        String quotedTarget = ProxmoxSsh.quote(target);
         return "if grep -lF -- " + ProxmoxSsh.quote(volume) + " " + configs(nodeName) + " >/dev/null 2>&1; then exit 0; fi; "
-                + "if mountpoint -q " + ProxmoxSsh.quote(target) + "; then timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount " + ProxmoxSsh.quote(target)
-                + " || timeout " + UNMOUNT_TIMEOUT_SECONDS + " umount -l " + ProxmoxSsh.quote(target) + "; fi; rm -f " + ProxmoxSsh.quote(target);
+                + "if " + mounted(quotedTarget) + "; then " + unmount(quotedTarget) + "; fi; rm -f " + quotedTarget;
     }
 
     /**

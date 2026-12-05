@@ -155,7 +155,9 @@ public class ProxmoxIsosTest {
         String directory = mount.substring(mount.indexOf('\'') + 1, mount.indexOf('\'', mount.indexOf('\'') + 1));
         String target = DIRECTORY + "/template/iso/" + NAME;
         String bind = link.commandsWith("mount --bind").get(0);
-        assertTrue(bind, bind.contains("mkdir -p '" + DIRECTORY + "/template/iso'") && bind.contains("mountpoint -q '" + target + "'"));
+        assertTrue(bind, bind.contains("mkdir -p '" + DIRECTORY + "/template/iso'") && bind.contains("awk -v t='" + target + "' '$2==t{f=1} END{exit !f}' /proc/mounts"));
+        assertFalse(bind, bind.contains("mountpoint"));
+        assertTrue(bind, bind.contains("&& ! test -s '" + target + "'; then timeout 30 umount '" + target + "' || timeout 30 umount -l '" + target + "'"));
         assertTrue(bind, bind.contains("mount --bind '" + directory + "/" + RELATIVE + "' '" + target + "'") && bind.contains("mount -o remount,bind,ro '" + target + "'"));
         assertTrue(ran("test -f '" + directory + "/" + RELATIVE + "'"));
         assertTrue(ran("test -s '" + target + "'"));
@@ -208,7 +210,7 @@ public class ProxmoxIsosTest {
 
         link.commands.clear();
         replies.clear();
-        replies.put("test -s ", new ExecResult(1, "", ""));
+        replies.put("&& test -s '", new ExecResult(1, "", ""));
         refused(() -> isos.volume(iso(RELATIVE)), "cannot be read");
         assertTrue(ran("rm -f '" + DIRECTORY + "/template/iso/" + NAME + "'"));
     }
@@ -252,8 +254,8 @@ public class ProxmoxIsosTest {
         isos.volume(iso(RELATIVE));
         isos.volume(iso(RELATIVE));
 
-        assertEquals(2, link.commandsWith("/proc/mounts").size());
-        String first = link.commandsWith("/proc/mounts").get(0);
+        assertEquals(2, link.commandsWith("for t in $(awk").size());
+        String first = link.commandsWith("for t in $(awk").get(0);
         assertTrue(first, first.contains("'" + DIRECTORY + "/template/iso/'") && first.contains("'/etc/pve/nodes/pve1/qemu-server/'*.conf"));
         assertTrue(first, first.contains("cs-*.iso|cs-*.img") && first.contains(NAME + ") continue;;"));
         assertTrue(link.commands.indexOf(first) < link.commands.indexOf(link.commandsWith("mount --bind").get(0)));
@@ -261,7 +263,7 @@ public class ProxmoxIsosTest {
 
     @Test
     public void aFailureOfTheSweepIsNotFatal() {
-        replies.put("/proc/mounts", new ExecResult(1, "", "awk: error"));
+        replies.put("for t in $(awk", new ExecResult(1, "", "awk: error"));
 
         assertEquals(ENTRY + ":iso/" + NAME, isos.volume(iso(RELATIVE)));
     }
@@ -274,6 +276,7 @@ public class ProxmoxIsosTest {
         String target = DIRECTORY + "/template/iso/" + NAME;
         assertTrue(release, release.contains("grep -lF -- '" + ENTRY + ":iso/" + NAME + "' '/etc/pve/nodes/pve1/qemu-server/'*.conf"));
         assertTrue(release, release.contains("then exit 0; fi") && release.contains("umount '" + target + "'") && release.contains("rm -f '" + target + "'"));
+        assertTrue(release, release.contains("/proc/mounts") && !release.contains("mountpoint"));
     }
 
     @Test
