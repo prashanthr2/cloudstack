@@ -157,7 +157,6 @@ class ProxmoxVmHandler {
         this.pauser = pauser;
         this.taskTimeoutSeconds = taskTimeoutSeconds;
         this.migrationTimeoutSeconds = migrationTimeoutSeconds;
-        LOGGER.info("The Proxmox plugin code for node {} is loaded from {}", node, codeLocation());
         this.manageHa = manageHa;
     }
 
@@ -569,7 +568,6 @@ class ProxmoxVmHandler {
             client.updateVmConfig(node, vmid, options);
             waitFor(client, client.startVm(node, vmid));
             waitForVm(client, vmid, node, "start on node " + node, taskTimeoutSeconds.getAsInt(), l -> l != null && node.equals(l.getNode()) && l.isRunning());
-            checkCdromDrives(client, vm.getName(), vmid, cdroms);
             releaseIsos(ProxmoxIsos.boundNames(current));
             applyHaFlag(client, vm, vmid);
             if (ProxmoxVmConfig.isSystemVm(vm) && systemVms != null) {
@@ -586,30 +584,6 @@ class ProxmoxVmHandler {
         }
     }
 
-    /** The file or directory this class was loaded from, for the log: it shows which build a running management server really uses. */
-    private static String codeLocation() {
-        try {
-            return String.valueOf(ProxmoxVmHandler.class.getProtectionDomain().getCodeSource().getLocation());
-        } catch (SecurityException | NullPointerException e) {
-            return "an unknown location";
-        }
-    }
-
-    /** Logs the CD-ROM drives that hold an ISO after a start, and warns when the VM has another value than the one the start asked for. */
-    private void checkCdromDrives(ProxmoxApiClient client, String vmName, long vmid, Map<String, String> wanted) {
-        Map<String, String> actual = client.getVmConfig(node, vmid);
-        for (Map.Entry<String, String> drive : wanted.entrySet()) {
-            String has = actual == null ? null : actual.get(drive.getKey());
-            if (!ProxmoxVmConfig.EMPTY_CDROM.equals(drive.getValue()) || (has != null && !ProxmoxVmConfig.EMPTY_CDROM.equals(has))) {
-                if (drive.getValue().equals(has)) {
-                    LOGGER.info("{} has the CD-ROM drive {} as {}", vmName, drive.getKey(), has);
-                } else {
-                    LOGGER.warn("{} was started with the CD-ROM drive {} as {}, but the VM has {}", vmName, drive.getKey(), drive.getValue(), has);
-                }
-            }
-        }
-    }
-
     /**
      * The CD-ROM drives of a start command: for every ISO disk (CloudStack sends one per slot, an empty one where nothing is attached) the drive and
      * its value; the ISOs get their storage entry first. A slot can be listed twice, the config drive of the instance (slot 4) and then the empty
@@ -620,13 +594,11 @@ class ProxmoxVmHandler {
         if (vm.getDisks() == null) {
             return drives;
         }
-        List<String> received = new ArrayList<>();
         for (DiskTO disk : vm.getDisks()) {
             if (disk.getType() != Volume.Type.ISO) {
                 continue;
             }
             TemplateObjectTO iso = disk.getData() instanceof TemplateObjectTO ? (TemplateObjectTO) disk.getData() : null;
-            received.add(disk.getDiskSeq() + "=" + (iso == null || StringUtils.isBlank(iso.getPath()) ? "empty" : iso.getPath()));
             String drive = ProxmoxVmConfig.cdromDrive(disk.getDiskSeq());
             if (iso == null || StringUtils.isBlank(iso.getPath())) {
                 drives.putIfAbsent(drive, ProxmoxVmConfig.EMPTY_CDROM);
@@ -634,7 +606,9 @@ class ProxmoxVmHandler {
                 drives.put(drive, ProxmoxVmConfig.cdromValue(isoVolume(iso)));
             }
         }
-        LOGGER.info("Start of {}: the ISO disks of the command are {}, the CD-ROM drives {}", vm.getName(), received, drives);
+        if (drives.values().stream().anyMatch(value -> !ProxmoxVmConfig.EMPTY_CDROM.equals(value))) {
+            LOGGER.info("{} starts with the CD-ROM drives {}", vm.getName(), drives);
+        }
         return drives;
     }
 
