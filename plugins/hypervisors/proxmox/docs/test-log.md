@@ -1145,3 +1145,8 @@ With `HostKeyAlias` the hop still failed (`Host key verification failed`, to pve
 ### ISO and config drive binds after an expunge: passed (2026-12-05)
 
 With the timed sweep (commit `041bdc1a87`): an instance that had started on two nodes was expunged and the other nodes showed no bind and no stale entry right away; the log had no "were not removed over SSH" and no "were not swept" line, so neither the hop nor the sweep reported a failure (which of the two removed it on each node is not told by the log). The timed sweep still has to be seen on its own: a bind left behind by an instance that moved and was never deleted, removed within six minutes.
+
+
+### Template VM on a node that is down (built 2026-12-06, lab check pending)
+
+`ProxmoxTemplates.requireTemplateVm` moves the configuration of a template VM from a node that the cluster lists as offline to the node of the deploying agent (`test -f <from> && ! test -e <to> && mv <from> <to>` on `/etc/pve/nodes/<node>/qemu-server/<id>.conf`, run with the agent's SSH login) before the clone; an online, unlisted or own node leaves it alone; a failed move fails the deploy with the reason. 723 tests pass (3 new). To see on the lab: find the node with the template VM (`qm list | grep cs-tmpl-`), power that node off (the other two keep the quorum), deploy an instance from that template: the log shows `The template VM cs-tmpl-... is on node <down>, which is offline: moving it to node <other>`, the deploy succeeds, and the template VM is on the other node (`qm list`); then start the node again and check that it does not list the template VM and that a second deploy still works.

@@ -428,6 +428,53 @@ public class ProxmoxTemplatesTest {
         verify(client, never()).findVmOrTemplateByName(anyString());
     }
 
+    private void theClusterIs(ProxmoxApiClient.NodeInfo... nodes) {
+        org.mockito.Mockito.doReturn(java.util.Arrays.asList(nodes)).when(client).getClusterNodes(null);
+    }
+
+    @Test
+    public void aTemplateVmOnAnOfflineNodeIsTakenOverByTheNodeOfTheAgentBeforeTheDeploy() {
+        templateVmExists(9050, "pve2");
+        theClusterIs(new ProxmoxApiClient.NodeInfo(NODE, "10.0.0.1", true), new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", false));
+
+        ProxmoxApiClient.VmLocation vm = templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2");
+
+        assertEquals(NODE, vm.getNode());
+        assertEquals(9050L, vm.getVmid());
+        assertTrue(vm.isTemplate());
+        String move = link.commandsWith("mv '/etc/pve/nodes/pve2/qemu-server/9050.conf'").get(0);
+        assertTrue(move, move.contains("'/etc/pve/nodes/" + NODE + "/qemu-server/9050.conf'") && move.contains("! test -e '/etc/pve/nodes/" + NODE + "/qemu-server/9050.conf'"));
+    }
+
+    @Test
+    public void aTemplateVmOnAnOnlineAnUnlistedOrTheOwnNodeStaysWhereItIsAndNeedsNoSshLogin() {
+        templateVmExists(9050, "pve2");
+        theClusterIs(new ProxmoxApiClient.NodeInfo(NODE, "10.0.0.1", true), new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", true));
+        assertEquals("pve2", templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2").getNode());
+
+        theClusterIs(new ProxmoxApiClient.NodeInfo(NODE, "10.0.0.1", true));
+        assertEquals("pve2", templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2").getNode());
+
+        templateVmExists(9051, NODE);
+        theClusterIs(new ProxmoxApiClient.NodeInfo(NODE, "10.0.0.1", false));
+        assertEquals(NODE, templates.requireTemplateVm(POOL_UUID, "9051/base-9051-disk-0.qcow2").getNode());
+        assertTrue(link.commands.isEmpty());
+    }
+
+    @Test
+    public void aTemplateVmThatCannotBeTakenOverFailsTheDeployWithTheReason() {
+        templateVmExists(9050, "pve2");
+        theClusterIs(new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", false));
+        link.answers = command -> command.contains("mv '/etc/pve/nodes/pve2") ? new ExecResult(1, "", "mv: cannot move: Permission denied (no quorum)") : new ExecResult(0, "", "");
+
+        try {
+            templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2");
+            fail("no exception");
+        } catch (ProxmoxApiException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("offline node pve2") && e.getMessage().contains("no quorum"));
+        }
+    }
+
     @Test
     public void aTemplateVmThatWasRemovedFailsTheDeployWithWhatToDoAndIsNotMadeAgain() {
         try {

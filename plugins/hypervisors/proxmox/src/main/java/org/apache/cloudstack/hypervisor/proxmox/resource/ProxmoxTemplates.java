@@ -22,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.IntSupplier;
@@ -77,6 +78,7 @@ class ProxmoxTemplates {
 
     private static final Pattern TEMPLATE_UUID = Pattern.compile("^[A-Za-z0-9-]{1,36}$");
     private static final Pattern POOL_UUID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+    private static final Pattern NODE_NAME = Pattern.compile("^[A-Za-z0-9.-]{1,64}$");
     private static final Pattern DISK_PATH = Pattern.compile("^[0-9]+/vm-[0-9]+-[A-Za-z0-9-]+\\.qcow2$");
     /** The path of a template on primary: the base disk of a template VM, "&lt;vmid&gt;/base-&lt;vmid&gt;-disk-0.qcow2". */
     private static final Pattern TEMPLATE_PATH = Pattern.compile("^([0-9]+)/base-\\1-[A-Za-z0-9-]+\\.qcow2$");
@@ -215,14 +217,48 @@ class ProxmoxTemplates {
         return new ProxmoxApiClient.VmLocation(vm.getVmid(), name, vm.getNode(), "stopped", true);
     }
 
-    /** The template VM at a deploy: the one {@link #findTemplateVm} finds, or a failure that says what to do. */
+    /**
+     * The template VM at a deploy: the one {@link #findTemplateVm} finds, or a failure that says what to do. A template VM belongs to the node whose agent
+     * made it, and a clone is served by that node, so one on a node that is down would fail every deploy from that template. It is then taken over by
+     * the node of this agent ({@link #takeOverFromOfflineNode}), which is up as it runs the deploy.
+     */
     ProxmoxApiClient.VmLocation requireTemplateVm(String poolUuid, String path) {
         ProxmoxApiClient.VmLocation vm = findTemplateVm(poolUuid, path);
         if (vm == null) {
             throw new ProxmoxApiException("Proxmox has no template VM with the disk " + path + " on the pool " + ProxmoxStorageNames.storageId(poolUuid)
                     + ": it was removed outside CloudStack. Remove the template from the primary storage (its row in template_spool_ref) so that it is copied again");
         }
-        return vm;
+        return takeOverFromOfflineNode(vm);
+    }
+
+    /**
+     * Moves the configuration of a template VM from a node that the cluster lists as offline to the node of this agent, the way Proxmox's own recovery of a
+     * VM from a dead node does it ({@code mv} between the {@code qemu-server} folders of the nodes in the cluster file system). That is safe for a template
+     * VM: nothing runs, and its disks are on shared storage. A node that is not listed, or is online, leaves the template where it is (a node that
+     * is only slow is not taken over). The move fails, and so does the deploy, with the reason, for example when the cluster has no quorum.
+     */
+    private ProxmoxApiClient.VmLocation takeOverFromOfflineNode(ProxmoxApiClient.VmLocation vm) {
+        if (node.equals(vm.getNode())) {
+            return vm;
+        }
+        List<ProxmoxApiClient.NodeInfo> nodes = clients.get().getClusterNodes(null);
+        boolean offline = nodes != null && nodes.stream().anyMatch(info -> vm.getNode().equals(info.getName()) && !info.isOnline());
+        if (!offline) {
+            return vm;
+        }
+        if (!NODE_NAME.matcher(vm.getNode()).matches() || !NODE_NAME.matcher(node).matches()) {
+            throw new ProxmoxApiException("The node name " + vm.getNode() + " or " + node + " is not one this plugin can move a template VM between");
+        }
+        String from = "/etc/pve/nodes/" + vm.getNode() + "/qemu-server/" + vm.getVmid() + ".conf";
+        String to = "/etc/pve/nodes/" + node + "/qemu-server/" + vm.getVmid() + ".conf";
+        LOGGER.warn("The template VM {} ({}) is on node {}, which is offline: moving it to node {}", vm.getName(), vm.getVmid(), vm.getNode(), node);
+        try (ProxmoxSsh ssh = logins.get()) {
+            runOrFail(ssh, "move the template VM " + vm.getVmid() + " from the offline node " + vm.getNode() + " to " + node,
+                    "test -f " + ProxmoxSsh.quote(from) + " && ! test -e " + ProxmoxSsh.quote(to) + " && mv " + ProxmoxSsh.quote(from) + " " + ProxmoxSsh.quote(to));
+        } catch (ProxmoxSshException e) {
+            throw new ProxmoxApiException("Cannot move the template VM " + vm.getVmid() + " away from the offline node " + vm.getNode() + ": " + e.getMessage(), e);
+        }
+        return new ProxmoxApiClient.VmLocation(vm.getVmid(), vm.getName(), node, "stopped", true);
     }
 
     /** The path of a template VM's base disk, read from its configuration and checked to be on the pool. */
