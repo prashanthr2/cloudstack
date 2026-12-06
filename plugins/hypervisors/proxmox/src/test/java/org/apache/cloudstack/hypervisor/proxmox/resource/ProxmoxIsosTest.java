@@ -335,6 +335,24 @@ public class ProxmoxIsosTest {
     }
 
     @Test
+    public void theTimedSweepRemovesTheBindsNoConfigurationOfTheNodeNamesAndNeverFails() {
+        isos.sweepUnused();
+
+        assertEquals(1, logins);
+        String sweep = link.commandsWith("for t in $(awk").get(0);
+        assertTrue(sweep, sweep.contains("'" + DIRECTORY + "/template/iso/'") && sweep.contains("'/etc/pve/nodes/pve1/qemu-server/'*.conf") && sweep.contains("umount -l"));
+        assertFalse(ran("mount --bind"));
+
+        replies.put("for t in $(awk", new ExecResult(1, "", "awk: error"));
+        isos.sweepUnused();
+        ProxmoxIsos without = new ProxmoxIsos(() -> client, NODE, () -> {
+            throw new ProxmoxSshException("no SSH login");
+        }, new ProxmoxSecondaryMounts(() -> ProxmoxSecondaryMounts.DEFAULT_OPTIONS), () -> DIRECTORY, millis -> { });
+        without.sweepUnused();
+        assertEquals(2, logins);
+    }
+
+    @Test
     public void aReleaseThatCannotBeDoneIsOnlyLogged() {
         replies.put("grep -lF", new ExecResult(1, "", "umount: busy"));
         isos.release(iso(RELATIVE));

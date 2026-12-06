@@ -1452,6 +1452,14 @@ class ProxmoxVmHandler {
         }
     }
 
+    /** Removes the ISO binds of this node that no VM configuration names (see {@link ProxmoxIsos#sweepUnused}); nothing when the node has no SSH login. */
+    void sweepIsoBinds() {
+        ProxmoxIsos made = isos;
+        if (made != null) {
+            made.sweepUnused();
+        }
+    }
+
     /** As {@link #releaseIsos}, and on the other nodes of the cluster too: for a VM that was deleted, whose ISO binds may be on every node it ran on. */
     private void releaseIsosOnAllNodes(List<String> names) {
         releaseIsos(names);

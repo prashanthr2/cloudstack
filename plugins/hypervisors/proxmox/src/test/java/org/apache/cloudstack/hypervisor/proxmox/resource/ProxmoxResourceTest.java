@@ -123,6 +123,17 @@ public class ProxmoxResourceTest {
         resource.configure(NODE, params);
     }
 
+    @Test
+    public void theSweepOfTheUnusedIsoBindsIsDueAtTheFirstPingAndThenOncePerInterval() {
+        long start = 1_000_000L;
+
+        assertTrue(resource.isoSweepDue(start));
+        assertFalse(resource.isoSweepDue(start + 1000));
+        assertFalse(resource.isoSweepDue(start + ProxmoxResource.ISO_SWEEP_INTERVAL_MS - 1));
+        assertTrue(resource.isoSweepDue(start + ProxmoxResource.ISO_SWEEP_INTERVAL_MS));
+        assertFalse(resource.isoSweepDue(start + ProxmoxResource.ISO_SWEEP_INTERVAL_MS + 1));
+    }
+
     @Test(expected = ConfigurationException.class)
     public void configureFailsWithoutToken() throws ConfigurationException {
         new ProxmoxResource().configure(NODE, new HashMap<>());

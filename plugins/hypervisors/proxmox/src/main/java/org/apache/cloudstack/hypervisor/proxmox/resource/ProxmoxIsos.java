@@ -324,15 +324,19 @@ class ProxmoxIsos {
                             || !NODE_NAME.matcher(other.getName()).matches()) {
                         continue;
                     }
+                    String failure = null;
                     for (String name : names) {
                         if (!name.matches("cs-[A-Za-z0-9-]+\\.(iso|img)")) {
                             continue;
                         }
                         ExecResult result = ssh.sudo("ssh -o BatchMode=yes -o ConnectTimeout=10 -o HostKeyAlias=" + other.getName() + " root@" + other.getIp() + " "
                                 + ProxmoxSsh.quote(releaseScript(name, directory, other.getName())), null, ProxmoxSsh.DEFAULT_COMMAND_TIMEOUT_MS);
-                        if (!result.isSuccess()) {
-                            LOGGER.warn("Could not remove the bind {} on node {}: {}", name, other.getName(), result.describeFailure());
+                        if (!result.isSuccess() && failure == null) {
+                            failure = result.describeFailure();
                         }
+                    }
+                    if (failure != null) {
+                        LOGGER.info("The ISO binds of node {} were not removed over SSH ({}); its own sweep removes them", other.getName(), failure);
                     }
                 }
             }
@@ -348,6 +352,22 @@ class ProxmoxIsos {
         String quotedTarget = ProxmoxSsh.quote(target);
         return "if grep -lF -- " + ProxmoxSsh.quote(volume) + " " + configs(nodeName) + " >/dev/null 2>&1; then exit 0; fi; "
                 + "if " + mounted(quotedTarget) + "; then " + unmount(quotedTarget) + "; fi; rm -f " + quotedTarget;
+    }
+
+    /**
+     * Removes the binds of this node that no VM configuration of the node names, without making one. Called now and then by the agent of the node
+     * ({@code ProxmoxResource}), so that a bind left behind (an instance that was deleted by an agent that could not reach this node, one that moved
+     * away, a node that was down at the time) is removed without waiting for the next bind. Best effort: a failure is only logged.
+     */
+    void sweepUnused() {
+        try {
+            String directory = directory();
+            try (ProxmoxSsh ssh = logins.get()) {
+                sweep(ssh, directory);
+            }
+        } catch (ProxmoxApiException | ProxmoxSshException e) {
+            LOGGER.info("The unused ISO binds of node {} were not swept: {}", node, e.getMessage());
+        }
     }
 
     /**

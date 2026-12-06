@@ -148,6 +148,9 @@ public class ProxmoxResource implements ServerResource {
     protected String tokenSecret;
     protected volatile ProxmoxApiClient client;
     private ProxmoxVmHandler vmHandler;
+    /** How often the agent sweeps the unused ISO binds of its node: at the first ping, then every five minutes. */
+    static final long ISO_SWEEP_INTERVAL_MS = 5 * 60 * 1000L;
+    private long lastIsoSweep;
     private ProxmoxVmSnapshots vmSnapshots;
     private ProxmoxVolumeSnapshots volumeSnapshots;
     private ProxmoxTemplates templates;
@@ -265,8 +268,23 @@ public class ProxmoxResource implements ServerResource {
         return new StartupCommand[] {cmd};
     }
 
+    /** True when the sweep of the unused ISO binds is due (the first time, then once per interval); marks it as started. */
+    synchronized boolean isoSweepDue(long now) {
+        if (lastIsoSweep != 0 && now - lastIsoSweep < ISO_SWEEP_INTERVAL_MS) {
+            return false;
+        }
+        lastIsoSweep = now;
+        return true;
+    }
+
+    /** Reports the VMs running on the node. Now and then, off this thread, it also sweeps the unused ISO binds of the node ({@link #isoSweepDue}). */
     @Override
     public PingCommand getCurrentStatus(long id) {
+        if (isoSweepDue(System.currentTimeMillis())) {
+            Thread sweeper = new Thread(() -> vmHandler.sweepIsoBinds(), "proxmox-iso-sweep-" + node);
+            sweeper.setDaemon(true);
+            sweeper.start();
+        }
         try {
             return new PingRoutingCommand(type, id, getHostVmStateReport());
         } catch (ProxmoxApiException e) {
