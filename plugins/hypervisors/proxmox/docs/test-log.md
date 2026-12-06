@@ -1140,3 +1140,8 @@ With the `/proc/mounts` fix, an expunged instance lost its bind on the node wher
 ### Removal of binds on other nodes: the hop does not work on the lab cluster, so every agent sweeps its own node (built 2026-12-05, lab check pending)
 
 With `HostKeyAlias` the hop still failed (`Host key verification failed`, to pve1 and pve3 from pve2) while the same command from pve1 to pve2 worked: on the lab cluster there is no `/etc/ssh/ssh_known_hosts`, `/etc/pve/priv/known_hosts` lists only pve1, and each node's own `/root/.ssh/known_hosts` differs. The hop stays (it works where the cluster's SSH trust is the standard one; a failure now logs one INFO line per node), and every agent now also sweeps its own node (`ProxmoxIsos.sweepUnused`) at its first ping and then every five minutes, without making a bind. 720 tests pass (2 new). To see on the lab: expunge an instance that started on two nodes; the node whose agent handled the delete is clean at once; wait up to six minutes and check the others (`mount | grep cs-<uuid>`, `ls -l /var/lib/cloudstack-iso/template/iso/`): nothing left, also not the older stale entries (`cs-79d122ed-...`, `cs-84972b07-...`, `cs-3b6da606-...`).
+
+
+### ISO and config drive binds after an expunge: passed (2026-12-05)
+
+With the timed sweep (commit `041bdc1a87`): an instance that had started on two nodes was expunged and the other nodes showed no bind and no stale entry right away; the log had no "were not removed over SSH" and no "were not swept" line, so neither the hop nor the sweep reported a failure (which of the two removed it on each node is not told by the log). The timed sweep still has to be seen on its own: a bind left behind by an instance that moved and was never deleted, removed within six minutes.
