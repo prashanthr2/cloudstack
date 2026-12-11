@@ -207,7 +207,7 @@ class ProxmoxTemplates {
         if (vm == null) {
             return null;
         }
-        Map<String, String> config = client.getVmConfig(vm.getNode(), vm.getVmid());
+        Map<String, String> config = configOf(client, vm);
         String name = config.get("name");
         String disk = config.get(ProxmoxVmConfig.ROOT_DISK);
         if (!ProxmoxApiClient.isTemplate(config) || name == null || !name.startsWith(NAME_PREFIX) || disk == null
@@ -231,6 +231,46 @@ class ProxmoxTemplates {
         return takeOverFromOfflineNode(vm);
     }
 
+    /** True when the cluster lists the node as offline; the agent's own node, an online node and one that is not listed are not. */
+    private boolean isOffline(String nodeName) {
+        if (node.equals(nodeName)) {
+            return false;
+        }
+        List<ProxmoxApiClient.NodeInfo> nodes = clients.get().getClusterNodes(null);
+        return nodes != null && nodes.stream().anyMatch(info -> nodeName.equals(info.getName()) && !info.isOnline());
+    }
+
+    /**
+     * The configuration of a VM. A VM on an offline node cannot be asked through the API (the node answers 595), so its configuration file is read from the
+     * cluster file system, which every node can read: the options before the first snapshot section, as "name: value" lines.
+     */
+    private Map<String, String> configOf(ProxmoxApiClient client, ProxmoxApiClient.VmLocation vm) {
+        if (!isOffline(vm.getNode())) {
+            return client.getVmConfig(vm.getNode(), vm.getVmid());
+        }
+        if (!NODE_NAME.matcher(vm.getNode()).matches()) {
+            throw new ProxmoxApiException("The node name " + vm.getNode() + " is not one this plugin can read a VM configuration from");
+        }
+        String text;
+        try (ProxmoxSsh ssh = logins.get()) {
+            text = runOrFail(ssh, "read the configuration of the VM " + vm.getVmid() + " on the offline node " + vm.getNode(),
+                    "cat " + ProxmoxSsh.quote("/etc/pve/nodes/" + vm.getNode() + "/qemu-server/" + vm.getVmid() + ".conf"));
+        } catch (ProxmoxSshException e) {
+            throw new ProxmoxApiException("Cannot read the configuration of the VM " + vm.getVmid() + " on the offline node " + vm.getNode() + ": " + e.getMessage(), e);
+        }
+        Map<String, String> config = new LinkedHashMap<>();
+        for (String line : text.split("\n")) {
+            if (line.startsWith("[")) {
+                break;
+            }
+            int colon = line.indexOf(": ");
+            if (colon > 0 && !line.startsWith("#")) {
+                config.put(line.substring(0, colon), line.substring(colon + 2).trim());
+            }
+        }
+        return config;
+    }
+
     /**
      * Moves the configuration of a template VM from a node that the cluster lists as offline to the node of this agent, the way Proxmox's own recovery of a
      * VM from a dead node does it ({@code mv} between the {@code qemu-server} folders of the nodes in the cluster file system). That is safe for a template
@@ -238,12 +278,7 @@ class ProxmoxTemplates {
      * is only slow is not taken over). The move fails, and so does the deploy, with the reason, for example when the cluster has no quorum.
      */
     private ProxmoxApiClient.VmLocation takeOverFromOfflineNode(ProxmoxApiClient.VmLocation vm) {
-        if (node.equals(vm.getNode())) {
-            return vm;
-        }
-        List<ProxmoxApiClient.NodeInfo> nodes = clients.get().getClusterNodes(null);
-        boolean offline = nodes != null && nodes.stream().anyMatch(info -> vm.getNode().equals(info.getName()) && !info.isOnline());
-        if (!offline) {
+        if (!isOffline(vm.getNode())) {
             return vm;
         }
         if (!NODE_NAME.matcher(vm.getNode()).matches() || !NODE_NAME.matcher(node).matches()) {

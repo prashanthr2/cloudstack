@@ -432,18 +432,45 @@ public class ProxmoxTemplatesTest {
         org.mockito.Mockito.doReturn(java.util.Arrays.asList(nodes)).when(client).getClusterNodes(null);
     }
 
+    private static String asConf(Map<String, String> config) {
+        StringBuilder text = new StringBuilder("# a description\n");
+        config.forEach((key, value) -> text.append(key).append(": ").append(value).append('\n'));
+        return text.append("\n[snap1]\nname: not-the-template\n").toString();
+    }
+
     @Test
-    public void aTemplateVmOnAnOfflineNodeIsTakenOverByTheNodeOfTheAgentBeforeTheDeploy() {
+    public void aTemplateVmOnAnOfflineNodeIsReadFromTheClusterFileSystemAndTakenOverByTheNodeOfTheAgent() {
         templateVmExists(9050, "pve2");
+        when(client.getVmConfig("pve2", 9050L)).thenThrow(new ProxmoxApiException("Proxmox API GET /api2/json/nodes/pve2/qemu/9050/config failed: HTTP 595 No route to host"));
         theClusterIs(new ProxmoxApiClient.NodeInfo(NODE, "10.0.0.1", true), new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", false));
+        link.answers = command -> command.contains("cat '/etc/pve/nodes/pve2/qemu-server/9050.conf'") ? new ExecResult(0, asConf(disk("base", 9050)), "") : new ExecResult(0, "", "");
 
         ProxmoxApiClient.VmLocation vm = templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2");
 
         assertEquals(NODE, vm.getNode());
         assertEquals(9050L, vm.getVmid());
         assertTrue(vm.isTemplate());
+        verify(client, never()).getVmConfig("pve2", 9050L);
         String move = link.commandsWith("mv '/etc/pve/nodes/pve2/qemu-server/9050.conf'").get(0);
         assertTrue(move, move.contains("'/etc/pve/nodes/" + NODE + "/qemu-server/9050.conf'") && move.contains("! test -e '/etc/pve/nodes/" + NODE + "/qemu-server/9050.conf'"));
+        assertTrue(link.commands.indexOf(link.commandsWith("cat '/etc/pve/nodes/pve2").get(0)) < link.commands.indexOf(move));
+    }
+
+    @Test
+    public void aVmOnAnOfflineNodeThatIsNotATemplateOfOursIsNotMoved() {
+        templateVmExists(9050, "pve2");
+        theClusterIs(new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", false));
+        Map<String, String> other = disk("base", 9050);
+        other.put("name", "i-2-10-VM");
+        link.answers = command -> command.contains("cat '/etc/pve/nodes/pve2") ? new ExecResult(0, asConf(other), "") : new ExecResult(0, "", "");
+
+        try {
+            templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2");
+            fail("no exception");
+        } catch (ProxmoxApiException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("removed outside CloudStack"));
+        }
+        assertTrue(link.commandsWith("mv ").isEmpty());
     }
 
     @Test
@@ -465,7 +492,8 @@ public class ProxmoxTemplatesTest {
     public void aTemplateVmThatCannotBeTakenOverFailsTheDeployWithTheReason() {
         templateVmExists(9050, "pve2");
         theClusterIs(new ProxmoxApiClient.NodeInfo("pve2", "10.0.0.2", false));
-        link.answers = command -> command.contains("mv '/etc/pve/nodes/pve2") ? new ExecResult(1, "", "mv: cannot move: Permission denied (no quorum)") : new ExecResult(0, "", "");
+        link.answers = command -> command.contains("mv '/etc/pve/nodes/pve2") ? new ExecResult(1, "", "mv: cannot move: Permission denied (no quorum)")
+                : command.contains("cat '/etc/pve/nodes/pve2") ? new ExecResult(0, asConf(disk("base", 9050)), "") : new ExecResult(0, "", "");
 
         try {
             templates.requireTemplateVm(POOL_UUID, "9050/base-9050-disk-0.qcow2");
